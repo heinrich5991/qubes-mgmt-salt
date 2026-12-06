@@ -20,8 +20,7 @@ def main(args=None):  # pylint: disable=missing-docstring
     parser.add_argument('--show-output', action='store_true',
                         help='Show output of management commands')
     parser.add_argument('--force-color', action='store_true',
-                        help='Force color output, allow control characters '
-                             'from VM, UNSAFE')
+                        help='Unused, deprecated')
     parser.add_argument('--skip-dom0', action='store_true',
                         help='Skip dom0 configuration (VM creation etc)')
     parser.add_argument('--max-concurrency', action='store',
@@ -94,7 +93,7 @@ def main(args=None):  # pylint: disable=missing-docstring
     # remove dom0 - already handled
     targets = [vm for vm in targets if vm.name != 'dom0']
 
-    if args.show_output and args.force_color:
+    if args.show_output:
         args.command.insert(0, '--force-color')
 
     # templates first
@@ -102,7 +101,6 @@ def main(args=None):  # pylint: disable=missing-docstring
                  if vm.klass == 'TemplateVM']
     runner = qubessalt.ManageVMRunner(app, vms_to_go, args.command,
                                       show_output=args.show_output,
-                                      force_color=args.force_color,
                                       max_concurrency=args.max_concurrency,
                                       skip_top_check=args.skip_top_check)
     exit_code = runner.run()
@@ -111,7 +109,6 @@ def main(args=None):  # pylint: disable=missing-docstring
                  if not vm.klass == 'TemplateVM']
     runner = qubessalt.ManageVMRunner(app, vms_to_go, args.command,
                                       show_output=args.show_output,
-                                      force_color=args.force_color,
                                       max_concurrency=args.max_concurrency,
                                       skip_top_check=args.skip_top_check)
     return max(exit_code, runner.run())

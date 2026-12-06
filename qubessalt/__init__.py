@@ -48,11 +48,56 @@ except ImportError:
 FORMAT_LOG = '%(asctime)s %(message)s'
 LOGPATH = '/var/log/qubes'
 EXIT_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+_REPLACEMENT_CHAR = '\ufffd'
+# These are a superset of the escapes that Salt emits.
+_ALLOWED_ESCAPES = (
+    "[0;0m",     # reset
+    "[0;1;30m",  # bold black
+    "[0;1;31m",  # bold red
+    "[0;1;32m",  # bold green
+    "[0;1;33m",  # bold yellow
+    "[0;1;34m",  # bold blue
+    "[0;1;35m",  # bold magenta
+    "[0;1;36m",  # bold cyan
+    "[0;1;37m",  # bold white
+    "[0;30m",    # black
+    "[0;31m",    # red
+    "[0;32m",    # green
+    "[0;33m",    # yellow
+    "[0;34m",    # blue
+    "[0;35m",    # magenta
+    "[0;36m",    # cyan
+    "[0;37m",    # white
+)
 
 formatter_log = logging.Formatter(FORMAT_LOG)
 
+def _sanitize_for_console_output(untrusted_bytes, *, keep_colors=False):
+    def sanitize_line(untrusted_line):
+        return ''.join(
+            c if 0x20 <= ord(c) <= 0x7e or c == _REPLACEMENT_CHAR else _REPLACEMENT_CHAR
+            for c in untrusted_line
+        )
+    def sanitize_line_keep_color(untrusted_line):
+        fragments = untrusted_line.split('\x1b')
+        return ''.join(
+            [fragments[0]] +
+            # Allow to pass through the escape character only if it is followed
+            # by a whitelisted escape sequence.
+            [('\x1b' if fragment.startswith(_ALLOWED_ESCAPES) else _REPLACEMENT_CHAR)
+                + sanitize_line(fragment)
+            for fragment in fragments[1:]]
+        )
+
+    untrusted_str = untrusted_bytes.decode('ascii', errors='replace')
+    if keep_colors:
+        sanitize = sanitize_line_keep_color
+    else:
+        sanitize = sanitize_line
+    return '\n'.join(sanitize(untrusted_line) for untrusted_line in untrusted_str.splitlines())
+
 class ManageVM(object):
-    def __init__(self, app, vm, mgmt_template=None, force_color=False):
+    def __init__(self, app, vm, mgmt_template=None):
         super(ManageVM, self).__init__()
         self.vm = vm
         self.app = app
@@ -63,7 +108,6 @@ class ManageVM(object):
             encoding='utf-8')
         handler_log.setFormatter(formatter_log)
         self.log.addHandler(handler_log)
-        self.force_color = force_color
 
         self.log.propagate = False
         if mgmt_template is not None:
@@ -197,15 +241,9 @@ fi
             p = dispvm.run_service('qubes.SaltLinuxVM', user='root')
             (untrusted_stdout, untrusted_stderr) = p.communicate(
                     (self.vm.name + '\n' + command + '\n').encode())
-            untrusted_stdout = untrusted_stdout.decode('ascii', errors='ignore') + \
-                               untrusted_stderr.decode('ascii', errors='ignore')
-            if not self.force_color:
-                # removing control characters, unless colors are enabled
-                stdout_lines = [
-                    ''.join([c for c in line if ord(c) >= 0x20 and ord(c) <= 0x7e])
-                    for line in untrusted_stdout.splitlines()]
-            else:
-                stdout_lines = untrusted_stdout.splitlines()
+            untrusted_stdout = untrusted_stdout + untrusted_stderr
+            del untrusted_stderr
+            stdout_lines = _sanitize_for_console_output(untrusted_stdout, keep_colors=True).splitlines()
 
             for line in stdout_lines:
                 self.log.info('output: %s', line)
@@ -276,7 +314,7 @@ def handle_exit_signals():
         signal.signal(sig, exit_on_signal)
 
 
-def run_one(vmname, command, show_output, force_color, skip_top_check):
+def run_one(vmname, command, show_output, skip_top_check):
     uses_top = False
     if 'state.highstate' in command:
         uses_top = True
@@ -296,7 +334,7 @@ def run_one(vmname, command, show_output, force_color, skip_top_check):
     except KeyError:
         return vmname, 2, "ERROR (vm not found)"
     try:
-        runner = ManageVM(app, vm, force_color=force_color)
+        runner = ManageVM(app, vm)
         exit_code, result = runner.salt_call(
             ' '.join([shlex.quote(word) for word in command]),
             return_output=show_output)
@@ -309,14 +347,13 @@ class ManageVMRunner(object):
     """Call salt in multiple VMs at the same time"""
 
     def __init__(self, app, vms, command, max_concurrency=4, show_output=False,
-            force_color=False, skip_top_check=False):
+            skip_top_check=False):
         super(ManageVMRunner, self).__init__()
         self.vms = vms
         self.app = app
         self.command = command
         self.max_concurrency = max_concurrency
         self.show_output = show_output
-        self.force_color = force_color
         self.skip_top_check = skip_top_check
         self.exit_code = 0
 
@@ -348,8 +385,7 @@ class ManageVMRunner(object):
         )
         for vm in self.vms:
             pool.apply_async(run_one,
-                (vm.name, self.command, self.show_output, self.force_color,
-                    self.skip_top_check),
+                (vm.name, self.command, self.show_output, self.skip_top_check),
                 callback=self.collect_result
             )
         pool.close()
